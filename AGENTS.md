@@ -26,3 +26,5 @@ Carry this through every Lean-to-AnTT translation and regeneration. Prefer quote
 Make the readable view the default. Distinguish display notation from executable source. Keep the exact checked Lean and AnTT source, copy controls, line references, assumptions and verification records accessible. Never silently change a statement, omit a proof step or weaken a check to simplify its appearance.
 
 Before publishing, compare representative short, long and multilingual passages with the sources on desktop and mobile. Check the entire affected collection for lost or reordered text and broken links. Fix recurring problems in the generator or reader. Check any changed proof input with the stock toolchain, including both AnTT kernels in parallel.
+
+For a future lexer change, see the [native Hebrew string literal proposal](antt/docs/hebrew-string-literals.md). Keep stock output compatible in the meantime.
