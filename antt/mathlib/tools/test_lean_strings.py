@@ -66,6 +66,16 @@ class TextTests(unittest.TestCase):
         self.assertEqual(ls.fold("List-cons-con (Char-of_nat 65) List-nil-con"), 'charList "A"')
         self.assertEqual(ls.fold("String-of_list List-nil-con"), '""')
 
+    def test_wrapped_character(self):
+        # A long spelling comparison in the Exodus material wraps here.
+        text = ("from ml.Init.Prelude use Char, Char-of_nat\n\n"
+                "initial : Char\ninitial = Char-of_nat\n    1505\n")
+        compiled, readable, counts = project.layout(text)
+        self.assertEqual(counts["characters"], 1)
+        self.assertNotIn("Char-of_nat", readable)
+        self.assertIn('initial = charLit "ס"', readable)
+        self.assertIn(r'initial = charLit "\u{5e1}"', compiled)
+
     def test_bound_aliases(self):
         src = ("value =\n  let s1 : Char = Char-of_nat 1488 in\n"
                "  let s2 = List {0} Char in\n"
