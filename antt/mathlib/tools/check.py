@@ -4,17 +4,18 @@
 
 """Lays the translator's drafts out as an AnTT library, has antt check it, and prints the verdict.
 
-  check.py [--over] WORK ANTT [--all | LEAN_NAME...]
+  check.py [--over | --expanded] WORK ANTT [--all | LEAN_NAME...]
   check.py --library WORK ANTT
 
 WORK/out/draft holds the drafts. ANTT is antt's folder, for its libraries; the programs antt and antt-core come from PATH.
+Ordinary ml projects with the translated string prelude use quoted literals. WORK/tree/src contains stock AnTT and WORK/tree/reading/src contains editable .antt.in mirrors of changed modules. --expanded preserves the constructor output.
 With --over, the drafts import the library in ../src, which mounts ../coded, and the modules that they need are checked first. --library checks the whole library and ../examples, and reads no drafts.
 With names, only what they need is checked, and each must be proved. With none, all is checked; with --all, all must pass.
 If Final.grh is among them, grh/src is checked too, and its theorem grh is shown. With --over, its Facts and Riemann are those of grh/over, and of the names only Final.grh is shown.
 A declaration that was not translated, or that antt refuses, is left out with all that uses it (WORK/left-out.tsv).
 Nothing stands in for it: no hole, and no axiom but the three in AXIOMS.
 
-Environment: JOBS (threads), BATCH_MB (text for one run of antt), STEPS and TASK_MEMORY (limits of one task; over the library, STEPS is for antt-core alone).
+Environment: JOBS (threads), KERNEL_JOBS (per kernel, defaults to half of JOBS), BATCH_MB (text for one run of antt), STEPS and TASK_MEMORY (limits of one task; over the library, STEPS is for antt-core alone).
 Exit status: 0 passed; 1 what was asked for wasn't translated, or antt refused it; 2 called wrongly; 3 no verdict: a limit was reached, or a program failed.
 """
 
@@ -32,6 +33,10 @@ from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import kernel_pair
+import quote_project
+
+EXPANDED = sys.argv[1:2] == ["--expanded"]
 ALONE = sys.argv[1:2] == ["--library"]
 OVER = ALONE or sys.argv[1:2] == ["--over"]
 # The library of the drafts, and the library that has Base.
@@ -46,10 +51,14 @@ EPS_EXISTS = f' : "Prim.∥◌∥₁" {{ℓ + 1}} ("{CHOICE}.Eps" {{ℓ}})\n'
 GRH = '"bridge.Riemann.grh" : "bridge.Statement.GeneralizedRiemannHypothesis"\n'
 TOP = Path(__file__).resolve().parent.parent
 try:
-    JOBS = int(os.environ.get("JOBS") or len(os.sched_getaffinity(0)))
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    JOBS = int(os.environ.get("JOBS") or cpus)
+    KERNEL_JOBS = int(os.environ.get("KERNEL_JOBS") or max(1, JOBS // 2))
     BATCH = int(os.environ.get("BATCH_MB") or 400) * 10**6
+    if min(JOBS, KERNEL_JOBS, BATCH) < 1:
+        raise ValueError()
 except ValueError:
-    print("JOBS and BATCH_MB must be whole numbers", file=sys.stderr)
+    print("JOBS, KERNEL_JOBS and BATCH_MB must be positive whole numbers", file=sys.stderr)
     sys.exit(2)
 STEPS = ["--step-limit", os.environ.get("STEPS", "500000000")]
 LIMITS = ["-j", str(JOBS), "--memory-limit", os.environ.get("TASK_MEMORY", "8GiB")]
@@ -115,7 +124,7 @@ def index(path):
 
 def write(job):
     """Writes one module with the declarations that are kept. Gives the first line of each."""
-    path, target, kids, keep = job
+    path, target, kids, keep, mirror = job
     module, ds = draft(path)
     by, texts = {}, []
     for k in keep:
@@ -125,13 +134,33 @@ def write(job):
                 by.setdefault(home, set()).add(" as ".join([*there, name]))
     head = [f"pub mod {k}" for k in kids]
     head += [f"from {m} use {', '.join(sorted(by[m]))}" for m in sorted(by)]
-    line, starts = len(head) + 2, []
-    for t in texts:
-        starts.append(line)
-        line += t.count("\n") + 2
+    source = "\n".join(head) + "\n\n" + "\n\n".join(texts) + "\n"
+    readable = None
+    if mirror:
+        source, readable, _ = quote_project.layout(source)
+        if readable is not None:
+            mirror.parent.mkdir(parents=True, exist_ok=True)
+            mirror.write_text(readable, encoding="utf-8")
+        else:
+            mirror.unlink(missing_ok=True)
+    # Refusals carry a line number in the *emitted* source. Imports, removed
+    # lets and wrapped lists can all change that line. Declaration separators
+    # survive layout, including blank lines inside a multi-part declaration.
+    starts = []
+    if texts:
+        header, body = source.split("\n\n", 1)
+        line = header.count("\n") + 3
+        parts = body.split("\n\n")
+        if len(parts) != sum(1 + t.count("\n\n") for t in texts):
+            raise ValueError(f"{module}: layout changed a declaration boundary")
+        pieces = iter(parts)
+        for t in texts:
+            starts.append(line)
+            for _ in range(t.count("\n\n") + 1):
+                line += next(pieces).count("\n") + 2
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(head) + "\n\n" + "\n\n".join(texts) + "\n", "utf-8")
-    return starts
+    target.write_text(source, "utf-8")
+    return starts, readable is not None
 
 
 def named(path):
@@ -150,6 +179,7 @@ class Module:
 class Run:
     def __init__(self, work, antt, pool):
         self.work, self.pool = work, pool
+        self.extensions = EXTENSIONS
         self.tree, self.top, self.cache = work / "tree", work / "top", work / "cache"
         self.env = {**os.environ, "ANTT_CACHE_DIR": str(self.cache), "TERM": "dumb"}
         self.mounts = {"std": str(antt / "lib"), "native": str(antt / "lib/native")}
@@ -214,10 +244,15 @@ class Run:
             seen.update(new)
             todo += new
         self.wanted = seen
+        prelude = {self.name[i] for i in seen if self.home[i] == "Init.Prelude" and i not in self.out}
+        self.quoted = (
+            not (OVER or EXPANDED or "LeanText" in self.modules)
+            and {"String-of_list", "Char-of_nat", "List", "String", "Char"} <= prelude
+        )
 
     def project(self, folder, name, mounts):
         folder.mkdir(parents=True, exist_ok=True)
-        doc = {"name": name, "mounts": mounts, "native-extensions": EXTENSIONS}
+        doc = {"name": name, "mounts": mounts, "native-extensions": self.extensions}
         (folder / "antt-project.json").write_text(json.dumps({**doc, "axioms": AXIOMS}))
 
     def lay(self):
@@ -253,6 +288,12 @@ class Run:
                 with open(path, "a", encoding="utf-8") as f:
                     f.writelines(f"pub mod {k}\n" for k in sorted(kids))
         self.renew(self.order)
+        if any(m.uses_text for m in self.order):
+            quote_project.enable(self.tree / "src")
+            self.extensions = quote_project.EXTENSIONS
+            self.project(self.tree, LIB, self.mounts)
+            self.project(self.top, "top", {**self.mounts, LIB: str(self.tree)})
+            say("Quoted strings in tree/src. Editable UTF-8 sources in tree/reading/src.")
 
     def file(self, name):
         return self.tree / "src" / (name.replace(".", "/") + ".antt")
@@ -273,12 +314,16 @@ class Run:
             if keep != m.kept:
                 m.kept = keep
                 jobs.append(m)
-        work = [
-            (m.path, self.file(m.name), sorted(self.kids.get(m.name, ())), m.kept)
-            for m in jobs
-        ]
-        for m, starts in zip(jobs, self.pool.map(write, work), strict=True):
-            m.starts = starts
+        work = []
+        for m in jobs:
+            target = self.file(m.name)
+            mirror = None
+            if self.quoted and m.name != "Init.Prelude":
+                relative = target.relative_to(self.tree)
+                mirror = self.tree / "reading" / relative.with_suffix(".antt.in")
+            work.append((m.path, target, sorted(self.kids.get(m.name, ())), m.kept, mirror))
+        for m, result in zip(jobs, self.pool.map(write, work), strict=True):
+            m.starts, m.uses_text = result
 
     def antt(self, folder, command, *flags):
         # The library must check under antt's default step limit, as it does for its users.
@@ -514,8 +559,40 @@ def recheck(call, folder, labels):
     return p.returncode, line, items, found
 
 
+def recheck_pair(options, shown, work):
+    """Check the same frozen proof twice. Print large statements only once."""
+    cache = work / "cache"
+    results = {}
+
+    def verify(kernel):
+        args = ["antt-core", "--kernel", kernel, "-j", str(KERNEL_JOBS), *options]
+        dest = work / ("statements" if kernel == "proved" else "new-kernel")
+        labels = []
+        if kernel == "proved":
+            for name, label in shown.items():
+                args += ["--show", name]
+                labels.append(label)
+        result = recheck([*args, str(cache)], dest, labels)
+        code, last, items, found = result
+        header = (dest / "axioms.txt").read_text(encoding="utf-8")
+        counts = kernel_pair.accepted(header, kernel, last, code)
+        if counts["items"] != int(items) or len(found) != len(labels):
+            raise ValueError(f"{kernel}: incomplete statements")
+        results[kernel] = result
+        return dict(counts, exit=code, threads=KERNEL_JOBS)
+
+    reason = os.environ.get("SERIAL_KERNELS_REASON", "").strip()
+    receipt = kernel_pair.pair(cache, verify, parallel=not reason)
+    if reason:
+        receipt["serial_reason"] = reason
+    (work / "kernels.json").write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
+    say("Kernel reports " + json.dumps(receipt, sort_keys=True))
+    return results["proved"]
+
+
 def main(args):
-    args = args[OVER:]
+    if OVER or EXPANDED:
+        args = args[1:]
     if len(args) < 2 or (ALONE and len(args) > 2):
         print(__doc__, file=sys.stderr)
         return 2
@@ -524,6 +601,8 @@ def main(args):
     names = [] if whole else names
     held = (work / "held.txt").read_text("utf-8") if OVER and whole else ""
     clear(work / "statements")
+    clear(work / "new-kernel")
+    (work / "kernels.json").unlink(missing_ok=True)
     (work / "left-out.tsv").unlink(missing_ok=True)
     with ProcessPoolExecutor(JOBS) as pool:
         run = Run(work, antt, pool)
@@ -564,12 +643,9 @@ def main(args):
         run.last(run.bridge())
         shown["bridge.Riemann.grh"] = "grh"
 
-    call = ["antt-core", "--kernel", "both", *LIMITS, *STEPS]
-    call += ["--arena-nodes", "1073741823", "--allow-native-ext", ",".join(EXTENSIONS)]
-    call += ["--allow-axioms", ",".join(AXIOMS)]
-    call += [x for n in shown for x in ("--show", n)] + [str(run.cache)]
-    labels = list(shown.values())
-    status, last, items, found = recheck(call, work / "statements", labels)
+    options = [*LIMITS[2:], *STEPS, "--arena-nodes", "1073741823"]
+    options += ["--allow-native-ext", ",".join(run.extensions), "--allow-axioms", ",".join(AXIOMS)]
+    status, last, items, found = recheck_pair(options, shown, work)
     say(f"antt-core, the check with no elaborator, ended with exit status {status}")
     if status or last != "passed\n" or len(found) != len(shown):
         fail(status_of(status), "antt-core didn't pass")

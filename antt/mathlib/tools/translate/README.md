@@ -3,6 +3,8 @@
 It reads a dump of compiled Lean declarations and writes AnTT source, one module for each Lean module, with every argument written out.
 The aim is exactness: where Lean's kernel accepts a term, AnTT accepts its translation. Nothing here is trusted; a fault makes AnTT refuse.
 
+In this fork, the final layout step also writes [editable quoted strings and stock AnTT](../QUOTED.md) for ordinary Lean translations. The full translator drafts remain available.
+
 ## The encoding
 
 - **Propositions.** `Prop` is `Ω`, and the proofs of `p` are `El p`. Any two of them convert, by η for records, functions and the empty type. A proposition as a value is built from codes (`Allᵖ`, `Andᵖ`, `Eqᵖ`, …), so the translation commutes with substitution.
