@@ -76,6 +76,23 @@ class TextTests(unittest.TestCase):
         self.assertIn('initial = charLit "ס"', readable)
         self.assertIn(r'initial = charLit "\u{5e1}"', compiled)
 
+    def test_inferred_scalar_aliases(self):
+        # YomaPlantWord mixes explicit and inferred types for the same word.
+        t = ("value =\n  let s1 : Char = Char-of_nat 1490 in\n"
+             "  let s2 = Char-of_nat 1512 in\n  let s3 = Char-of_nat\n    1497 in\n"
+             "  String-of_list (List-cons-con s1 (List-cons-con s2 (List-cons-con s1"
+             " (List-cons-con s3 (List-cons-con s2 List-nil-con)))))")
+        self.assertEqual(ls.fold(t), 'value =\n  "גרגיר"')
+        self.assertEqual(ls.stock(ls.fold(t))[0],
+                         'value =\n' r'  (strLit "\u{5d2}\u{5e8}\u{5d2}\u{5d9}\u{5e8}")')
+
+    def test_inferred_scalar_shadow_and_dynamic_value(self):
+        body = "(String-of_list (List-cons-con s1 List-nil-con))"
+        source = "test =\n  let s1 = Char-of_nat 1488 in\n  f (λ s1. " + body + ") " + body
+        self.assertEqual(ls.fold(source), 'test =\n  f (λ s1. ' + body + ') "א"')
+        dynamic = "test n =\n  let s1 = Char-of_nat n in\n  " + body
+        self.assertEqual(ls.fold(dynamic), dynamic)
+
     def test_bound_aliases(self):
         src = ("value =\n  let s1 : Char = Char-of_nat 1488 in\n"
                "  let s2 = List {0} Char in\n"

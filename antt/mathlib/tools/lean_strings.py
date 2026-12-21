@@ -353,7 +353,9 @@ def fold_part(src, stats):
         if end == -1:
             return
         body = src[m.end():end]
-        if ty == "Char" and (ch := CHAR_DEF.fullmatch(body)):
+        # The bridge sometimes omits the type of a shared scalar. The
+        # constructor and its single literal argument already determine it.
+        if ty in (None, "Char") and (ch := CHAR_DEF.fullmatch(body)):
             value = numeric_scalar(ch[1])
             if value is None:
                 return
