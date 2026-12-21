@@ -50,11 +50,17 @@ A successful edit produces a **new** proof project. Compare the statement with t
 
 ## What the bridge does
 
-Lean strings in this translation use the translated `String` record. AnTT's native text has a different type. `strLit` reads a native string, `charList` turns its scalars into a translated list of characters and `charLit` applies the translated character constructor to the scalar number. The definitions appear in [lean_strings.py](lean_strings.py). Stock AnTT can unfold them all the way to the original constructors. They introduce no axioms or holes. A project that uses them enables the stock `nat`, `char` and `string` extensions and adds six checked items.
+Lean strings in this translation use the translated `String` record. AnTT's native text has a different type. `strLit` reads a native string, `charList` turns its scalars into a translated list of characters and `charLit` applies the translated character constructor to the scalar number. The definitions appear in [lean_strings.py](lean_strings.py). Stock AnTT can unfold them all the way to the original constructors. They introduce no axioms or holes. A project that uses them enables the stock `nat`, `char` and `string` extensions. The new `LeanText` module contributes six checked items.
 
 A list with a known end prints as `[ "one", "two" ]`. A prefix whose tail is shared prints as `("one" ∷ "two" ∷ s3)`. The variable still refers to the same tail. Computed characters and unknown lists keep their computations. The formatter tracks local binding scopes, removes a generated helper only when no use survives and wraps long lists between words. The input format accepts quoted strings, `[]` for an empty list of strings, explicit `charLit "A"` and `charList "abc"`. Use escaped forms for controls. No normalization or bidirectional reordering takes place.
 
 Apply the converter to generated Lean bridge sources only. A handwritten AnTT file may already use native strings, other constructors or unrelated notation. The converter deliberately leaves unrecognized patterns intact and rejects conflicting helper names. The compiler checks every emitted module.
+
+## Why the number of checked items can change
+
+Do not assume that the total will rise by six. For example, the Leviticus entries in a large Bible citation directory went from 607 numbered definitions to 532 after quoting. Both versions still define `citations_lev`. The [elaborator rule F5](../../docs/elaborator/s5-metavariables.md#59-the-comparison-and-the-spelling-of-a-solution) describes how AnTT names a shared part of a large term `f.@k`. A different spelling can change how many such definitions AnTT needs.
+
+Check each version on a fresh cache. Require the two kernels to agree on the total for that version and reject any omission. To account for a difference between versions, compare the module inventories, item names, kinds and statement axioms. Count the numbered definitions under each owner separately. Check the statements and their proofs as well. Equal counts alone cannot tell you whether the printed words still occur in the same order.
 
 ## Verify the result
 
